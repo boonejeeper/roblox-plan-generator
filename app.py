@@ -3,6 +3,7 @@
 import json
 import gradio as gr
 from datetime import datetime
+import markdown
 
 from llm import chat_stream, chat, DEFAULT_MODEL
 from session import new_session, save_session, load_session, list_sessions
@@ -19,6 +20,15 @@ from prompts import (
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def markdown_to_html(text: str) -> str:
+    """Convert markdown to HTML with styling."""
+    html = markdown.markdown(text, extensions=['tables', 'fenced_code', 'codehilite'])
+    return f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333;">
+    {html}
+    </div>
+    """
 
 def extract_collected_from_llm(collected: dict, user_msg: str, assistant_msg: str, next_field: str) -> dict:
     """Ask LLM to extract any newly provided field values from the conversation turn."""
@@ -96,7 +106,7 @@ def generate_documents(collected: dict) -> tuple[str, str]:
 
 def respond(user_message: str, chat_history: list, session_state: dict):
     if not user_message.strip():
-        yield chat_history, session_state, gr.update(), gr.update(), gr.update()
+        yield chat_history, session_state, gr.update(), gr.update(), gr.update(), gr.update()
         return
 
     session_id = session_state.get("session_id")
@@ -126,7 +136,7 @@ def respond(user_message: str, chat_history: list, session_state: dict):
             for chunk in chat_stream(messages, temperature=0.7):
                 assistant_response += chunk
                 chat_history[-1]["content"] = assistant_response
-                yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False)
+                yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False), gr.update()
 
             # Extract any data the user provided in this turn
             collected = extract_collected_from_llm(collected, user_message, assistant_response, next_field)
@@ -142,24 +152,27 @@ def respond(user_message: str, chat_history: list, session_state: dict):
                 session_state["collected"] = collected
                 session_state["history"] = history_msgs
                 save_session(session_id, session_state)
-                yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False)
+                yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False), gr.update(value="")
                 return
 
     if phase == "generating":
         generating_msg = "🎉 **Amazing! I have everything I need!**\n\nGive me a moment to write your Game Design Document and Development Plan... this might take 30-60 seconds. ⚙️"
         chat_history[-1]["content"] = generating_msg
-        yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False)
+        yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False), gr.update()
 
         try:
             gdd, plan = generate_documents(collected)
+            print(f"DEBUG: Generated GDD ({len(gdd)} chars), Plan ({len(plan)} chars)")
         except Exception as e:
+            print(f"DEBUG: Error in generate_documents: {e}")
             chat_history[-1]["content"] = f"❌ Error generating documents: {e}"
-            yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False)
+            yield chat_history, session_state, gr.update(visible=False), gr.update(visible=False), gr.update(visible=False), gr.update(value="")
             return
 
         session_state["phase"] = "done"
         session_state["gdd"] = gdd
         session_state["plan"] = plan
+        print(f"DEBUG: Saving session {session_id} with documents")
         session_state["collected"] = collected
         session_state["history"] = history_msgs
         save_session(session_id, session_state)
@@ -169,9 +182,10 @@ def respond(user_message: str, chat_history: list, session_state: dict):
         yield (
             chat_history,
             session_state,
-            gr.update(value=gdd, visible=True),
-            gr.update(value=plan, visible=True),
+            gr.update(value=markdown_to_html(gdd), visible=True),
+            gr.update(value=markdown_to_html(plan), visible=True),
             gr.update(visible=True),
+            gr.update(value=""),
         )
 
 
@@ -206,12 +220,13 @@ def load_existing_session(session_id: str):
     phase = data.get("phase", "gathering")
     gdd = data.get("gdd", "")
     plan = data.get("plan", "")
+    print(f"DEBUG: Loaded session {session_id}. GDD length: {len(gdd)}, Plan length: {len(plan)}")
 
     return (
         [{"role": "assistant", "content": WELCOME_MESSAGE}] + chat_history,
         data,
-        gr.update(value=gdd, visible=bool(gdd)),
-        gr.update(value=plan, visible=bool(plan)),
+        gr.update(value=markdown_to_html(gdd) if gdd else "", visible=bool(gdd)),
+        gr.update(value=markdown_to_html(plan) if plan else "", visible=bool(plan)),
         gr.update(visible=phase == "done"),
         f"✅ Loaded session: {session_id} (phase: {phase})",
     )
@@ -268,10 +283,10 @@ with gr.Blocks(title="Roblox Game Plan Generator") as demo:
             gr.Markdown("Your documents appear here once all questions are answered.")
 
             with gr.Accordion("📋 Game Design Document (GDD)", open=True):
-                gdd_output = gr.Markdown(visible=False, elem_classes=["output-doc"])
+                gdd_output = gr.HTML(visible=False, elem_classes=["output-doc"])
 
             with gr.Accordion("🗓️ Development Plan & Epics", open=True):
-                plan_output = gr.Markdown(visible=False, elem_classes=["output-doc"])
+                plan_output = gr.HTML(visible=False, elem_classes=["output-doc"])
 
             copy_notice = gr.Markdown(
                 "💡 *Select all text in either section and copy it to save your plan!*",
@@ -294,14 +309,14 @@ with gr.Blocks(title="Roblox Game Plan Generator") as demo:
     send_btn.click(
         respond,
         inputs=[msg_input, chatbot, session_state],
-        outputs=[chatbot, session_state, gdd_output, plan_output, copy_notice],
-    ).then(lambda: "", outputs=msg_input)
+        outputs=[chatbot, session_state, gdd_output, plan_output, copy_notice, msg_input],
+    )
 
     msg_input.submit(
         respond,
         inputs=[msg_input, chatbot, session_state],
-        outputs=[chatbot, session_state, gdd_output, plan_output, copy_notice],
-    ).then(lambda: "", outputs=msg_input)
+        outputs=[chatbot, session_state, gdd_output, plan_output, copy_notice, msg_input],
+    )
 
     new_btn.click(
         start_new_session,
